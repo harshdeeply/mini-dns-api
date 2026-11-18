@@ -13,6 +13,31 @@ npm start
 
 The server listens at http://127.0.0.1:3000 and creates dns.sqlite in the working directory. PORT changes the port. DNS_DB accepts a writable file path shared with the cleanup worker. Restarting with the same file preserves records. Import mini-dns.postman_collection.json into Postman to run the example sequence.
 
+## Technology choices
+
+| Choice | Why it fits this assessment | Tradeoff |
+| --- | --- | --- |
+| Node.js 24.22+, ES modules and `node:http` | The runtime provides HTTP, SQLite, worker threads, TCP sockets and tests. A reviewer can clone the repository and run it without installing dependencies or starting supporting services. Six routes are small enough for explicit routing. | The application owns routing, validation and HTTP error mapping. |
+| SQLite through `node:sqlite`, in WAL mode | Checking for a duplicate or a CNAME cycle and inserting the record must succeed as one operation. A write transaction gives those checks a consistent view, including when another writer is active. A disk file also lets a reviewer test restart recovery. | SQLite serializes writers. The request connection immediately returns 503 on lock contention so a waiting writer cannot stall unrelated requests. Long synchronous queries can still occupy the event loop. |
+| Worker thread for TTL cleanup | SQLite deletion is synchronous. A separate thread and database connection let cleanup wait for a lock without blocking HTTP. Stored deadlines already describe the work due after a restart. | The service needs a shared, writable database file. More frequent or larger sweeps reclaim space sooner but increase write contention. |
+| Asynchronous file I/O and newline-delimited JSON for query logs | A single batched append handles many queries. One JSON object per line can be consumed incrementally, and a slow disk need not delay a DNS response. | A bounded queue prioritizes availability. Analytics can miss events during overload, write failure or abrupt shutdown. |
+| Nonblocking TCP probes via `node:net` | An A record identifies an IP but says nothing about the application protocol. A configured TCP port gives the operator a concrete, inexpensive availability signal. | A successful connection only establishes reachability. Each running process has its own health view. |
+| `node:test` and an importable Postman collection | An injected clock makes exact TTL boundaries testable without sleeps. Real sockets and independent SQLite connections exercise recovery and lock contention. Postman gives reviewers a repeatable HTTP walkthrough. | The automated suite verifies local behavior. Hosted capacity and latency require separate measurements. |
+
+## Assumptions and their consequences
+
+| Assumption | Why it was made and what it means |
+| --- | --- |
+| The API owns a private collection of hostnames. | Resolution consults the local database exclusively so results are reproducible offline. A missing owner or dangling alias returns 404. Clients may create aliases before their targets, which makes provisioning order flexible. |
+| Names have one canonical spelling. | Case and a single trailing dot do not change identity. ASCII labels of 1–63 characters and names up to 253 characters keep validation predictable. Single-label names are allowed for local services. Raw Unicode, wildcard labels, and IPv4 literals as owners are rejected. Record types use uppercase; A values use dotted-decimal IPv4. |
+| Each hostname has multiple distinct A values or one CNAME. | A unique key rejects duplicate records. Following the prospective alias chain inside the write transaction prevents cycles across concurrent inserts. Resolution returns every eligible final address in lexical order. Listing shows the owner's own records so operators can inspect an alias independently of its target. |
+| TTL controls each record's lifetime in this service. | The assessment asks for record removal on expiration. An omitted TTL keeps the record indefinitely. An explicit TTL is a positive whole number of seconds. A read samples the clock once across a chain so all hops use the same deadline. Filtering at read time preserves exact expiry even when cleanup is late. The host clock supplies time; transfers that preserve absolute deadlines assume aligned clocks. |
+| A backup transfers configured records page by page. | A page limit bounds request size and write-lock duration. A conflict rolls back the page so a caller can fix it and retry. Absolute deadlines prevent restoring an almost-expired record with a fresh lifetime. Temporarily unhealthy addresses remain in the export because they may recover. Pages have independent snapshots; writes and natural expiration can change a running export. |
+| Failover selects among configured addresses. | One unreachable port may reflect a transient fault, so exclusion requires two failures. One success restores service promptly. Filtering answers preserves the record for recovery. Unchecked addresses start eligible to avoid a startup outage. If every address is known unhealthy, 503 lets the caller distinguish an outage from an unknown name. Only operator-configured targets are probed because a client-supplied record does not authorize outbound monitoring. |
+| Query logs support best-effort analytics. | The response path takes priority over exact event counts. Only resolution requests that reach response completion are logged. List, import and write operations are outside that metric. The logged fields are the requested name, completion timestamp and HTTP status. Retention and rotation belong to the operator. |
+| The deployment is a trusted, single-host assessment environment with modest write traffic. | Loopback binding lets a reviewer exercise mutating endpoints locally without credentials. The database and query log require writable storage; preserving them across restarts requires a persistent volume. Health checks and cleanup advance while the process is running. A shared public demo would need an access policy and a host or storage design that supports these assumptions. |
+| Clients send bounded JSON requests. | A 16 KiB limit for single records and 1 MiB for bulk imports bound memory use. Rejecting unknown record fields catches mistakes such as `TTL` that would otherwise create a permanent record. DELETE requires exactly one type and value to identify the intended record. |
+
 ## Endpoints
 
 Run these in order with the server running.
@@ -47,7 +72,7 @@ curl -s http://127.0.0.1:3000/api/dns/bulk/export > page.json
 curl -i http://127.0.0.1:3001/api/dns/bulk/import -H 'Content-Type: application/json' --data-binary @page.json
 ```
 
-GET returns `{"records":[...],"next":null}`. When next is populated, request the next page with `?after=<next>`. Each page holds up to 1,000 active records, including temporarily unhealthy addresses. Each page has its own read snapshot. Pause writes for a consistent multi-page copy. TTL records carry their absolute Unix millisecond deadline in expiresAt so a transfer preserves their lifetime.
+GET returns `{"records":[...],"next":null}`. When next is populated, request the next page with `?after=<next>`. Each page holds up to 1,000 active records, including temporarily unhealthy addresses. Each page has its own read snapshot. Pause writes to minimize changes between pages. TTLs can still expire during export. TTL records carry their absolute Unix millisecond deadline in expiresAt so a transfer preserves their lifetime.
 
 POST accepts a records array in a JSON object, up to 1,000 records and 1 MiB per request. Each record supports the standard create fields or the exported expiresAt in place of ttl. A successful import returns 201 with imported and expired counts. Already-expired rows are skipped. A malformed row, duplicate, conflict or cycle rolls back the entire page and reports the zero-based row index. Reimporting an existing live record returns 409.
 

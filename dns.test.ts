@@ -1,4 +1,5 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
+import type { AddressInfo } from 'node:net';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,16 +11,16 @@ import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { api } from './server.js';
-import { openStore } from './records.js';
+import { api } from './server.ts';
+import { openStore } from './records.ts';
 
-const address = (hostname, value = '192.0.2.1') => ({ hostname, type: 'A', value });
-const alias = (hostname, value) => ({ hostname, type: 'CNAME', value });
-function fixture(t) {
+const address = (hostname: string, value = '192.0.2.1') => ({ hostname, type: 'A', value });
+const alias = (hostname: string, value: string) => ({ hostname, type: 'CNAME', value });
+function fixture(t: TestContext) {
   let time = 0;
   const store = openStore(':memory:', () => time);
   t.after(() => store.close());
-  return { store, tick: ms => { time += ms; } };
+  return { store, tick: (ms: number) => { time += ms; } };
 }
 
 test('resolves a chain and deletes one address without disturbing its siblings', t => {
@@ -75,12 +76,12 @@ test('background worker physically removes expired rows and preserves durable li
   store.add(address('live'));
   store.close();
   const db = new DatabaseSync(file);
-  const worker = new Worker(new URL('./cleanup.js', import.meta.url), { workerData: { file, interval: 20 } });
+  const worker = new Worker(new URL('./cleanup.ts', import.meta.url), { workerData: { file, interval: 20 } });
   try {
     const count = db.prepare('SELECT count(*) AS total FROM records');
-    for (let i = 0; i < 200 && count.get().total > 1; i++) await sleep(10);
-    assert.equal(count.get().total, 1);
-    assert.equal(db.prepare('SELECT hostname FROM records').get().hostname, 'live');
+    for (let i = 0; i < 200 && Number(count.get()?.total) > 1; i++) await sleep(10);
+    assert.equal(Number(count.get()?.total), 1);
+    assert.equal(db.prepare('SELECT hostname FROM records').get()?.hostname, 'live');
   } finally {
     const done = once(worker, 'exit');
     worker.postMessage('stop');
@@ -89,18 +90,18 @@ test('background worker physically removes expired rows and preserves durable li
   }
 });
 
-async function listen(t, store) {
+async function listen(t: TestContext, store: ReturnType<typeof openStore>) {
   const server = api(store);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  return 'http://127.0.0.1:' + server.address().port + '/api/dns';
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  return 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/dns';
 }
 
 test('HTTP contract for all four endpoints and invalid requests', async t => {
   const { store } = fixture(t);
   const url = await listen(t, store);
-  const post = body => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  const post = (body: string) => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   const json = JSON.stringify(address('example.com'));
   const concurrent = await Promise.all([post(json), post(json)]);
   assert.deepEqual(concurrent.map(r => r.status).sort(), [201, 409]);
@@ -148,7 +149,7 @@ test('a malformed raw request target returns a JSON client error', async t => {
 });
 
 test('API refuses an in-memory database at startup with a configuration error', () => {
-  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./server.js', import.meta.url))], {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./server.ts', import.meta.url))], {
     env: { ...process.env, DNS_DB: ':memory:', PORT: '0' }, encoding: 'utf8', timeout: 5000
   });
   assert.equal(result.status, 1);

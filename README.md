@@ -4,9 +4,11 @@ A local HTTP service that stores A and CNAME records and resolves alias chains. 
 
 ## Run
 
-Use Node.js 24.22 or later. There are no packages to install.
+Use Node.js 24.22 or later. Node runs the TypeScript source directly. Install the pinned development tools to check types.
 
 ```sh
+npm ci
+npm run typecheck
 npm test
 npm start
 ```
@@ -17,6 +19,7 @@ The server listens at http://127.0.0.1:3000 and creates dns.sqlite in the workin
 
 | Choice | Why it fits this assessment | Tradeoff |
 | --- | --- | --- |
+| Strict TypeScript | A and CNAME records form a discriminated union. After validation, IPv4 addresses and hostnames have distinct types, so mixing them up is a compiler error. Checking the tests and worker code uses the same rules as the API. | Types disappear at runtime. HTTP payloads still enter as unknown and undergo validation before reaching SQLite. |
 | Node.js 24.22+, ES modules and `node:http` | The runtime provides HTTP, SQLite, worker threads, TCP sockets and tests. A reviewer can clone the repository and run it without installing dependencies or starting supporting services. Six routes are small enough for explicit routing. | The application owns routing, validation and HTTP error mapping. |
 | SQLite through `node:sqlite`, in WAL mode | Checking for a duplicate or a CNAME cycle and inserting the record must succeed as one operation. A write transaction gives those checks a consistent view, including when another writer is active. A disk file also lets a reviewer test restart recovery. | SQLite serializes writers. The request connection immediately returns 503 on lock contention so a waiting writer cannot stall unrelated requests. Long synchronous queries can still occupy the event loop. |
 | Worker thread for TTL cleanup | SQLite deletion is synchronous. A separate thread and database connection let cleanup wait for a lock without blocking HTTP. Stored deadlines already describe the work due after a restart. | The service needs a shared, writable database file. More frequent or larger sweeps reclaim space sooner but increase write contention. |
@@ -102,4 +105,4 @@ SQLite WAL allows reads during cleanup. Writes still serialize and synchronous d
 
 ## AI disclosure
 
-OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex generated the bulk endpoints, query logger, health monitor, their tests and documentation. Codex also implemented the edge-case fixes and regression tests and ran the suite locally. The candidate completed an independent review of the implementation.
+OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex generated the bulk endpoints, query logger, health monitor, their tests and documentation. The candidate independently reviewed the implementation before the TypeScript migration. Codex implemented the edge-case fixes and regression tests, migrated the API, workers and tests to strict TypeScript, and ran the typecheck and tests locally.

@@ -1,8 +1,8 @@
 import { appendFile } from 'node:fs/promises';
 
-export function createQueryLog(path, append = appendFile) {
-  const queue = [];
-  let writing;
+export function createQueryLog(path: string, append: (path: string, text: string) => Promise<void> = appendFile) {
+  const queue: Array<{ at: number; hostname: string; status: number }> = [];
+  let writing: Promise<void> | undefined;
   let dropped = 0;
   function flush() {
     if (writing || !queue.length) return writing;
@@ -23,7 +23,7 @@ export function createQueryLog(path, append = appendFile) {
   }, 250);
   timer.unref();
   return {
-    record(hostname, status) {
+    record(hostname: string, status: number) {
       if (queue.length >= 4096) { dropped++; return; }
       queue.push({ at: Date.now(), hostname, status });
       if (queue.length >= 128) flush();

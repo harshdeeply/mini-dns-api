@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { get } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
@@ -86,13 +89,17 @@ test('background worker physically removes expired rows and preserves durable li
   }
 });
 
-test('HTTP contract for all four endpoints and invalid requests', async t => {
-  const { store } = fixture(t);
+async function listen(t, store) {
   const server = api(store);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const url = 'http://127.0.0.1:' + server.address().port + '/api/dns';
+  return 'http://127.0.0.1:' + server.address().port + '/api/dns';
+}
+
+test('HTTP contract for all four endpoints and invalid requests', async t => {
+  const { store } = fixture(t);
+  const url = await listen(t, store);
   const post = body => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   const json = JSON.stringify(address('example.com'));
   const concurrent = await Promise.all([post(json), post(json)]);
@@ -104,4 +111,83 @@ test('HTTP contract for all four endpoints and invalid requests', async t => {
   assert.equal((await post('{')).status, 400);
   assert.equal((await fetch(url, { method: 'POST' })).status, 415);
   assert.equal((await fetch(url)).status, 405);
+});
+
+test('rejects an unknown TTL field without creating a permanent record', async t => {
+  const { store } = fixture(t);
+  const url = await listen(t, store);
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ...address('example.test'), TTL: 1 })
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /Unknown record field: TTL/);
+  assert.equal((await fetch(url + '/example.test')).status, 404);
+});
+
+test('missing or repeated DELETE parameters leave both addresses intact', async t => {
+  const { store } = fixture(t);
+  store.add(address('multi'));
+  store.add(address('multi', '192.0.2.2'));
+  const url = await listen(t, store);
+  for (const query of ['type=A', 'value=192.0.2.1', 'type=A&type=CNAME&value=192.0.2.1', 'type=A&value=192.0.2.1&value=192.0.2.2']) {
+    assert.equal((await fetch(url + '/multi?' + query, { method: 'DELETE' })).status, 400);
+  }
+  assert.deepEqual(store.resolve('multi').resolvedIps, ['192.0.2.1', '192.0.2.2']);
+});
+
+test('a malformed raw request target returns a JSON client error', async t => {
+  const { store } = fixture(t);
+  const url = new URL(await listen(t, store));
+  const request = get({ hostname: url.hostname, port: url.port, path: '//[' });
+  const [response] = await once(request, 'response');
+  assert.equal(response.statusCode, 400);
+  let body = '';
+  for await (const chunk of response) body += chunk;
+  assert.deepEqual(JSON.parse(body), { error: 'Invalid request target.' });
+});
+
+test('API refuses an in-memory database at startup with a configuration error', () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('./server.js', import.meta.url))], {
+    env: { ...process.env, DNS_DB: ':memory:', PORT: '0' }, encoding: 'utf8', timeout: 5000
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /DNS_DB must be a writable file/);
+});
+
+test('a competing writer leaves reads responsive and DELETE checks expiry after acquiring the lock', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mini-dns-lock-'));
+  const file = join(dir, 'test.sqlite');
+  let time = 0;
+  let samples = 0;
+  const store = openStore(file, () => { samples++; return time; });
+  const locker = new DatabaseSync(file);
+  t.after(() => {
+    locker.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const url = await listen(t, store);
+  store.add(address('live'));
+  store.add({ ...address('short'), ttl: 1 });
+  locker.exec('BEGIN IMMEDIATE');
+  const before = samples;
+  const target = url + '/short?type=A&value=192.0.2.1';
+  const start = performance.now();
+  const [remove, write, read] = await Promise.all([
+    fetch(target, { method: 'DELETE' }),
+    fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(address('later')) }),
+    fetch(url + '/live')
+  ]);
+  assert.ok(performance.now() - start < 1500, 'requests should finish well before the old three-second lock timeout');
+  for (const response of [remove, write]) {
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('retry-after'), '1');
+  }
+  assert.equal(read.status, 200);
+  assert.equal(samples - before, 1, 'only the successful read should sample the clock');
+  time = 1000;
+  locker.exec('COMMIT');
+  assert.equal((await fetch(target, { method: 'DELETE' })).status, 404);
+  store.add(address('later'));
 });

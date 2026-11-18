@@ -33,18 +33,18 @@ curl -i -X DELETE "$base/app.test?type=A&value=192.0.2.1"
 | GET /api/dns/www.test/records | 200 with {"hostname":"www.test","records":[{"type":"CNAME","value":"app.test"}]} |
 | DELETE /api/dns/app.test?type=A&value=192.0.2.1 | 204 with an empty body |
 
-Direct address resolution returns recordType A and omits pointsTo. A chain reports its first alias target and the final addresses. Listing always returns records owned by the requested hostname. Names are lowercase ASCII with an optional final dot. Types are uppercase. Optional ttl is a positive integer in seconds, up to 2147483647. Omit it for permanent records.
+Direct address resolution returns recordType A and omits pointsTo. A chain reports its first alias target and the final addresses. Listing always returns records owned by the requested hostname. Names are lowercase ASCII with an optional final dot. Types are uppercase. Optional ttl is a positive integer in seconds, up to 2147483647. Omit it for permanent records. POST rejects unrecognized fields. DELETE requires exactly one type and one value.
 
-Errors have the shape `{"error":"Record already exists."}`. Invalid input gives 400, an absent record or dangling resolution gives 404, and a duplicate, type conflict or cycle gives 409. Unsupported methods return 405, oversized bodies 413, and unsupported media types 415.
+Errors have the shape `{"error":"Record already exists."}`. Invalid input gives 400, an absent record or dangling resolution gives 404, and a duplicate, type conflict or cycle gives 409. Unsupported methods return 405, oversized bodies 413, and unsupported media types 415. A busy database returns 503 with a Retry-After header of one second.
 
 ## Design and asynchronous expiration
 
-The composite primary key indexes records by owner and prevents exact duplicates. Each insertion takes a SQLite write transaction before checking existing types and walking alias targets. Two writers cannot each validate against the other's stale state and introduce a cycle. Resolution uses a single read snapshot and clock value across the entire chain. Traversal is iterative, with a visited set bounded by the chain length.
+The composite primary key indexes records by owner and prevents exact duplicates. Each deletion takes the write lock before sampling the expiration clock. Each insertion takes a SQLite write transaction before checking existing types and walking alias targets. Two writers cannot each validate against the other's stale state and introduce a cycle. Resolution uses a single read snapshot and clock value across the entire chain. Traversal is iterative, with a visited set bounded by the chain length.
 
 Expiration has two independent parts. Every operation applies the expiration timestamp, including conflict checks. A dedicated Node worker thread opens its own database connection and physically deletes up to 256 expired rows per transaction using a partial index on expiry. It runs at startup, waits 30 seconds after an ordinary sweep, and waits 10 milliseconds after a full batch to drain a backlog. One scheduled timeout after each sweep prevents overlapping jobs. Cleanup errors are logged and retried. SIGINT and SIGTERM drain HTTP requests and stop the worker. Restarting catches up using the stored deadlines. No external queue is needed because the database already contains all pending deadlines.
 
-SQLite WAL allows reads during cleanup. Writes still serialize and synchronous database operations can occupy the HTTP event loop, particularly for long alias chains or lock contention. This design targets a single host and a modest write load.
+SQLite WAL allows reads during cleanup. Writes still serialize and synchronous database operations can occupy the HTTP event loop, particularly for long alias chains or large record sets. After startup, the request connection uses a zero busy timeout so a locked write fails immediately. The background worker can wait up to three seconds for the same lock on its own thread. This design targets a single host and a modest write load.
 
 ## AI disclosure
 
-OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex ran the automated tests locally. The candidate's independent review is pending.
+OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex also implemented the edge-case fixes and regression tests and ran the suite locally. The candidate's independent review is pending.

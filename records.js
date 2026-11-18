@@ -8,6 +8,8 @@ export class ApiError extends Error {
   }
 }
 
+const recordFields = new Set(['hostname', 'type', 'value', 'ttl']);
+
 function hostname(value) {
   const name = typeof value === 'string' ? value.replace(/\.$/, '') : '';
   const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
@@ -31,7 +33,8 @@ export function openStore(file, now = Date.now) {
       hostname TEXT NOT NULL, type TEXT NOT NULL, value TEXT NOT NULL,
       created INTEGER NOT NULL, expires INTEGER, PRIMARY KEY(hostname,type,value)
     );
-    CREATE INDEX IF NOT EXISTS expiry ON records(expires) WHERE expires IS NOT NULL;`);
+    CREATE INDEX IF NOT EXISTS expiry ON records(expires) WHERE expires IS NOT NULL;
+    PRAGMA busy_timeout=0;`);
   const active = db.prepare('SELECT type,value FROM records WHERE hostname=? AND (expires IS NULL OR expires>?) ORDER BY value');
   function transaction(mode, run) {
     db.exec('BEGIN ' + mode);
@@ -74,6 +77,9 @@ export function openStore(file, now = Date.now) {
     },
     add(input) {
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(400, 'Expected a JSON object.');
+      for (const field of Object.keys(input)) {
+        if (!recordFields.has(field)) throw new ApiError(400, 'Unknown record field: ' + field);
+      }
       const name = hostname(input.hostname);
       const { type, ttl } = input;
       const value = recordValue(type, input.value);
@@ -91,8 +97,10 @@ export function openStore(file, now = Date.now) {
     remove(name, type, value) {
       name = hostname(name);
       value = recordValue(type, value);
-      const result = db.prepare('DELETE FROM records WHERE hostname=? AND type=? AND value=? AND (expires IS NULL OR expires>?)').run(name, type, value, now());
-      if (!result.changes) throw new ApiError(404, 'Record does not exist.');
+      transaction('IMMEDIATE', time => {
+        const result = db.prepare('DELETE FROM records WHERE hostname=? AND type=? AND value=? AND (expires IS NULL OR expires>?)').run(name, type, value, time);
+        if (!result.changes) throw new ApiError(404, 'Record does not exist.');
+      });
     }
   };
 }

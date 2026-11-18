@@ -1,0 +1,155 @@
+{
+  "info": {
+    "name": "Mini DNS API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://127.0.0.1:3000"
+    }
+  ],
+  "item": [
+    {
+      "name": "Create address",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"type\": \"A\", \"hostname\": \"app.test\", \"value\": \"192.0.2.1\"}"
+        }
+      }
+    },
+    {
+      "name": "Create alias with TTL",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"type\": \"CNAME\", \"hostname\": \"www.test\", \"value\": \"app.test\", \"ttl\": 300}"
+        }
+      }
+    },
+    {
+      "name": "Resolve alias",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns/www.test",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns",
+            "www.test"
+          ]
+        }
+      }
+    },
+    {
+      "name": "List alias records",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns/www.test/records",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns",
+            "www.test",
+            "records"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Delete address",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns/app.test?type=A&value=192.0.2.1",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns",
+            "app.test"
+          ],
+          "query": [
+            {
+              "key": "type",
+              "value": "A"
+            },
+            {
+              "key": "value",
+              "value": "192.0.2.1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Delete alias",
+      "request": {
+        "method": "DELETE",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns/www.test?type=CNAME&value=app.test",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns",
+            "www.test"
+          ],
+          "query": [
+            {
+              "key": "type",
+              "value": "CNAME"
+            },
+            {
+              "key": "value",
+              "value": "app.test"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

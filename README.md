@@ -37,6 +37,36 @@ Direct address resolution returns recordType A and omits pointsTo. A chain repor
 
 Errors have the shape `{"error":"Record already exists."}`. Invalid input gives 400, an absent record or dangling resolution gives 404, and a duplicate, type conflict or cycle gives 409. Unsupported methods return 405, oversized bodies 413, and unsupported media types 415. A busy database returns 503 with a Retry-After header of one second.
 
+## Bulk import and export
+
+Bulk import/export is the selected good-to-have. The three senior features are TTL expiration, asynchronous query logging, and health-based failover.
+
+```sh
+curl -s http://127.0.0.1:3000/api/dns/bulk/export > page.json
+# Use a separate destination instance with its own DNS_DB.
+curl -i http://127.0.0.1:3001/api/dns/bulk/import -H 'Content-Type: application/json' --data-binary @page.json
+```
+
+GET returns `{"records":[...],"next":null}`. When next is populated, request the next page with `?after=<next>`. Each page holds up to 1,000 active records, including temporarily unhealthy addresses. Each page has its own read snapshot. Pause writes for a consistent multi-page copy. TTL records carry their absolute Unix millisecond deadline in expiresAt so a transfer preserves their lifetime.
+
+POST accepts a records array in a JSON object, up to 1,000 records and 1 MiB per request. Each record supports the standard create fields or the exported expiresAt in place of ttl. A successful import returns 201 with imported and expired counts. Already-expired rows are skipped. A malformed row, duplicate, conflict or cycle rolls back the entire page and reports the zero-based row index. Reimporting an existing live record returns 409.
+
+## Query logging
+
+Every completed hostname resolution enqueues its timestamp, requested hostname and HTTP status. A single asynchronous file writer appends newline-delimited JSON to dns-queries.log (override with DNS_QUERY_LOG). Analytics can aggregate this file by hostname or status. Logging flushes every 250 ms or at 128 events, with one write in flight. Up to 4,096 additional events can wait in memory. Overflow and failed batches are dropped and reported to stderr so storage delays cannot hold up DNS responses. Graceful shutdown drains the queue. A hard crash can lose buffered events. Operators manage file retention.
+
+## Health checks and automatic failover
+
+Configure the IPv4 addresses you operate and the TCP service port that represents availability. For example, start a local TCP service on port 8080 and run:
+
+```sh
+DNS_HEALTH_TARGETS='{"127.0.0.1":8080}' npm start
+```
+
+The scheduled background task starts immediately, checks up to eight configured addresses concurrently with a one-second timeout, and schedules its next sweep ten seconds after completion. Nonblocking TCP I/O needs no dedicated worker thread. Two consecutive failed connections remove that address from subsequent resolution answers, including answers reached through aliases. Remaining eligible addresses serve as failover targets. If all addresses are unhealthy, resolution returns 503. One successful connection restores eligibility. Record listing and export preserve the configured addresses throughout an outage.
+
+Probe targets are operator-controlled. Adding an A record alone never initiates outbound traffic. With an empty target map, all live addresses remain eligible. Health is tracked per IP in process memory and starts eligible after restart. TCP reachability measures the configured port and does not verify application-level correctness.
+
 ## Design and asynchronous expiration
 
 The composite primary key indexes records by owner and prevents exact duplicates. Each deletion takes the write lock before sampling the expiration clock. Each insertion takes a SQLite write transaction before checking existing types and walking alias targets. Two writers cannot each validate against the other's stale state and introduce a cycle. Resolution uses a single read snapshot and clock value across the entire chain. Traversal is iterative, with a visited set bounded by the chain length.
@@ -47,4 +77,4 @@ SQLite WAL allows reads during cleanup. Writes still serialize and synchronous d
 
 ## AI disclosure
 
-OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex also implemented the edge-case fixes and regression tests and ran the suite locally. The candidate's independent review is pending.
+OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex generated the bulk endpoints, query logger, health monitor, their tests and documentation. Codex also implemented the edge-case fixes and regression tests and ran the suite locally. The candidate's independent review is pending.

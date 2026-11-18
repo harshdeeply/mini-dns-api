@@ -150,6 +150,52 @@
           ]
         }
       }
+    },
+    {
+      "name": "Bulk export",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns/bulk/export",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns",
+            "bulk",
+            "export"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Bulk import",
+      "request": {
+        "method": "POST",
+        "url": {
+          "raw": "{{baseUrl}}/api/dns/bulk/import",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "api",
+            "dns",
+            "bulk",
+            "import"
+          ]
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"records\": [{\"hostname\": \"bulk.test\", \"type\": \"A\", \"value\": \"192.0.2.44\", \"ttl\": 60}]}"
+        }
+      }
     }
   ]
 }

@@ -25,7 +25,7 @@ function recordValue(type, value) {
   return value;
 }
 
-export function openStore(file, now = Date.now) {
+export function openStore(file, now = Date.now, isAvailable = () => true) {
   const db = new DatabaseSync(file);
   db.exec(`PRAGMA busy_timeout=3000;
     PRAGMA journal_mode=WAL;
@@ -59,6 +59,30 @@ export function openStore(file, now = Date.now) {
     }
     throw new ApiError(409, 'CNAME chain would contain a cycle.');
   }
+  function insert(input, time, importing = false) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(400, 'Expected a JSON object.');
+    for (const field of Object.keys(input)) {
+      if (!recordFields.has(field) && !(importing && field === 'expiresAt')) throw new ApiError(400, 'Unknown record field: ' + field);
+    }
+    const name = hostname(input.hostname);
+    const { type, ttl } = input;
+    const value = recordValue(type, input.value);
+    if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > 2147483647)) throw new ApiError(400, 'ttl must be an integer from 1 to 2147483647 seconds.');
+    let expires = ttl === undefined ? null : time + ttl * 1000;
+    if (importing && 'expiresAt' in input) {
+      if (ttl !== undefined || !Number.isSafeInteger(input.expiresAt) || input.expiresAt < 0)
+        throw new ApiError(400, 'expiresAt must be a Unix millisecond timestamp and cannot accompany ttl.');
+      expires = input.expiresAt;
+      if (expires <= time) return null;
+    }
+    db.prepare('DELETE FROM records WHERE hostname=? AND expires<=?').run(name, time);
+    const rows = active.all(name, time);
+    if (rows.some(row => row.type === type && row.value === value)) throw new ApiError(409, 'Record already exists.');
+    if (rows.length && (type === 'CNAME' || rows[0].type === 'CNAME')) throw new ApiError(409, 'CNAME must be the only record at its hostname.');
+    if (type === 'CNAME') walk(value, time, new Set([name]));
+    db.prepare('INSERT INTO records VALUES(?,?,?,?,?)').run(name, type, value, time, expires);
+    return { hostname: name, type, value, createdAt: new Date(time).toISOString() };
+  }
   return {
     close: () => db.close(),
     list(name) {
@@ -72,27 +96,39 @@ export function openStore(file, now = Date.now) {
       return transaction('DEFERRED', time => {
         const { rows, pointsTo, current } = walk(name, time);
         if (!rows.length) throw new ApiError(404, 'No active records for ' + current);
-        return { hostname: name, resolvedIps: rows.map(row => row.value), recordType: pointsTo ? 'CNAME' : 'A', ...(pointsTo && { pointsTo }) };
+        const resolvedIps = rows.map(row => row.value).filter(isAvailable);
+        if (!resolvedIps.length) throw new ApiError(503, 'All addresses for ' + current + ' are unhealthy.');
+        return { hostname: name, resolvedIps, recordType: pointsTo ? 'CNAME' : 'A', ...(pointsTo && { pointsTo }) };
       });
     },
     add(input) {
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(400, 'Expected a JSON object.');
-      for (const field of Object.keys(input)) {
-        if (!recordFields.has(field)) throw new ApiError(400, 'Unknown record field: ' + field);
-      }
-      const name = hostname(input.hostname);
-      const { type, ttl } = input;
-      const value = recordValue(type, input.value);
-      if (ttl !== undefined && (!Number.isInteger(ttl) || ttl < 1 || ttl > 2147483647)) throw new ApiError(400, 'ttl must be an integer from 1 to 2147483647 seconds.');
+      return transaction('IMMEDIATE', time => insert(input, time));
+    },
+    importRecords(input) {
+      if (!input || !Array.isArray(input.records) || input.records.length > 1000)
+        throw new ApiError(400, 'Expected a records array with at most 1000 entries.');
       return transaction('IMMEDIATE', time => {
-        db.prepare('DELETE FROM records WHERE hostname=? AND expires<=?').run(name, time);
-        const rows = active.all(name, time);
-        if (rows.some(row => row.type === type && row.value === value)) throw new ApiError(409, 'Record already exists.');
-        if (rows.length && (type === 'CNAME' || rows[0].type === 'CNAME')) throw new ApiError(409, 'CNAME must be the only record at its hostname.');
-        if (type === 'CNAME') walk(value, time, new Set([name]));
-        db.prepare('INSERT INTO records VALUES(?,?,?,?,?)').run(name, type, value, time, ttl === undefined ? null : time + ttl * 1000);
-        return { hostname: name, type, value, createdAt: new Date(time).toISOString() };
+        let imported = 0;
+        for (const [index, record] of input.records.entries()) {
+          try {
+            if (insert(record, time, true)) imported++;
+          } catch (err) {
+            if (err instanceof ApiError) throw new ApiError(err.status, 'records[' + index + ']: ' + err.message);
+            throw err;
+          }
+        }
+        return { imported, expired: input.records.length - imported };
       });
+    },
+    exportRecords(after) {
+      if (!/^(0|[1-9][0-9]*)$/.test(after) || !Number.isSafeInteger(Number(after)))
+        throw new ApiError(400, 'after must be a nonnegative integer cursor.');
+      const rows = db.prepare(`SELECT rowid AS cursor,hostname,type,value,expires FROM records
+        WHERE rowid>? AND (expires IS NULL OR expires>?) ORDER BY rowid LIMIT 1001`).all(Number(after), now());
+      const page = rows.slice(0, 1000);
+      const records = page.map(({ hostname, type, value, expires }) =>
+        expires === null ? { hostname, type, value } : { hostname, type, value, expiresAt: expires });
+      return { records, next: rows.length > 1000 ? page.at(-1).cursor : null };
     },
     remove(name, type, value) {
       name = hostname(name);

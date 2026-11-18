@@ -77,4 +77,4 @@ SQLite WAL allows reads during cleanup. Writes still serialize and synchronous d
 
 ## AI disclosure
 
-OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex generated the bulk endpoints, query logger, health monitor, their tests and documentation. Codex also implemented the edge-case fixes and regression tests and ran the suite locally. The candidate's independent review is pending.
+OpenAI Codex generated the initial implementation (records.js, server.js, cleanup.js), tests, package configuration, Postman collection and README from the assessment supplied by the candidate. Codex generated the bulk endpoints, query logger, health monitor, their tests and documentation. Codex also implemented the edge-case fixes and regression tests and ran the suite locally. The candidate completed an independent review of the implementation.

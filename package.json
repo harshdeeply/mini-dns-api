@@ -9,7 +9,8 @@
   "scripts": {
     "start": "node server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test dns.test.ts features.test.ts"
+    "test": "node --test dns.test.ts features.test.ts",
+    "build:demo": "npm run typecheck && mkdir -p netlify/server/assets && cp cleanup.ts netlify/server/assets/cleanup.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.2",

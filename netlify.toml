@@ -1,0 +1,8 @@
+[build]
+command = "npm run build:demo"
+publish = "public"
+[build.environment]
+NODE_VERSION = "24"
+[server.scale]
+min = 0
+max = 1
